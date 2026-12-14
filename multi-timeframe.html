@@ -2,9 +2,9 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101820"><title>Momentum Edge | Multi-timeframe</title>
 <style>
 :root{color-scheme:dark;--bg:#101820;--panel:#192630;--edge:#30424e;--muted:#a9bac6;--up:#69d8ad;--down:#ff9292;--warn:#e6c580}*{box-sizing:border-box}body{font:15px system-ui;background:var(--bg);color:#e5edf2;margin:0;padding:14px}main{max-width:1100px;margin:auto}h1{font-size:24px;letter-spacing:1px;margin:14px 0 4px}h2{font-size:19px;margin:0 0 10px}p,small{color:var(--muted);line-height:1.5}a{color:var(--up)}section,article{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:14px;margin:12px 0}input,button,select,textarea{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:1px solid #435563;padding:9px;background:var(--bg);color:white}button{background:#235b63;cursor:pointer}button:disabled{opacity:.45}input{width:100%;text-transform:uppercase}textarea{width:100%;height:120px}#status{color:var(--warn);overflow-wrap:anywhere}.toolbar{display:flex;gap:8px;flex-wrap:wrap}.toolbar>*{flex:1 1 110px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.grid span{display:block;color:var(--muted);font-size:12px}.grid b{font-variant-numeric:tabular-nums;font-size:14px;overflow-wrap:anywhere}.chart{width:100%;display:block;height:auto}#panels{display:grid;gap:10px}.check{padding:7px 0;border-bottom:1px solid var(--edge)}.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}.big{font-size:21px;font-weight:700}.pill{font-size:13px;color:var(--muted)}@media(min-width:900px){#panels{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:450px){body{padding:10px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-</style></head><body><main><a href="index.html">← Original scanner</a><h1>MOMENTUM EDGE</h1><p>Live multi-timeframe engine · Public Bitunix futures via read-only Cloudflare relay · v1.5</p>
+</style></head><body><main><a href="index.html">← Original scanner</a><h1>MOMENTUM EDGE</h1><p>Live multi-timeframe engine · Public Bitunix futures via read-only Cloudflare relay · v1.6</p>
 <section><label for="symbol">Token / USDT</label><input id="symbol" value="AIAUSDT" maxlength="30" autocomplete="off" autocapitalize="characters" spellcheck="false"><div class="toolbar" style="margin-top:8px"><button data-symbol="AIAUSDT">AIA</button><button data-symbol="MIRAUSDT">MIRA</button><button data-symbol="RIVERUSDT">RIVER</button></div><div class="toolbar" style="margin-top:8px"><button id="start">Load / start</button><button id="refresh">Refresh now</button><button id="stop">Stop</button></div><p id="status" role="status">Ready — select a token and start.</p><p>Auto-check every 15 seconds while visible; requests are paced, and rate limits trigger at least a 60-second cooldown. Indicators use completed candles only; 3m is reconstructed from 1m. A live chart is not a live order. No trading credentials required.</p></section>
-<section><h2>Confirmation research</h2><div id="confirmation">No validated snapshot.</div><small>Experimental thresholds, not a tested edge. Does not check spread, open interest, funding or risk/reward; a match is not a trade signal.</small></section><div id="panels"></div>
+<section><h2>Confirmation research</h2><div id="confirmation">No validated snapshot.</div><small>Experimental thresholds, not a tested edge. If a reported open is outside its high/low range, the raw values are preserved, close indicators marked provisional and confirmation blocked. Does not check spread, open interest, funding or risk/reward; a match is not a trade signal.</small></section><div id="panels"></div>
 <section><h2>Share analysis</h2><div class="toolbar"><button id="copy" disabled>Copy summary</button><button id="download" disabled>Download JSON</button></div><p id="shareStatus">Load fresh data to enable export. Paste the summary into ChatGPT instead of uploading six screenshots.</p><textarea id="summary" readonly aria-label="Analysis summary" placeholder="Analysis appears here after a complete snapshot."></textarea></section>
 <small>EMA uses SMA initialization; RSI uses Wilder smoothing; MACD 12/26/9. Relative volume is quote turnover divided by the mean of the previous 20 completed bars. Differences from exchange chart indicators are possible. Data and status are tied to the selected symbol and time. Safari may suspend background updates.</small></main>
 <script>
@@ -21,8 +21,11 @@ const Core=(function core(){
       if(t>end)throw Error("Unexpected future candle: "+new Date(t).toISOString());
       if(t===end)return null;
       if(t+span>end)throw Error("Unexpected incomplete candle: "+new Date(t).toISOString());
-      if(![o,h,l,c,v,q].every(Number.isFinite)||!(l>0&&l<=Math.min(o,c)&&h>=Math.max(o,c)&&v>=0&&q>=0))throw Error("Invalid OHLC/volume at "+new Date(t).toISOString()+" (O="+o+", H="+h+", L="+l+", C="+c+", base="+v+", quote="+q+")");
-      return {t,o,h,l,c,v,q};
+      if(![o,h,l,c,v,q].every(Number.isFinite)||!(o>0&&l>0&&h>=l&&c>=l&&c<=h&&v>=0&&q>=0))throw Error("Invalid closing price/range/volume at "+new Date(t).toISOString()+" (O="+o+", H="+h+", L="+l+", C="+c+", base="+v+", quote="+q+")");
+      // An open outside the reported range is inconsistent. Preserve the raw values;
+      // use the reported close provisionally, never silently expand the range.
+      const rangeIssue=o<l||o>h;
+      return {t,o,h,l,c,v,q,rangeIssue,issues:rangeIssue?[{t,o,h,l,c}]:[]};
     }).filter(Boolean).sort((a,b)=>a.t-b.t);
     return rows;
   }
@@ -36,7 +39,7 @@ const Core=(function core(){
       if(a[i].t%(n*M)){i++;continue}
       const g=a.slice(i,i+n);
       if(g.some((x,j)=>x.t!==g[0].t+j*M))throw Error("Gap in aggregation");
-      result.push({t:g[0].t,o:g[0].o,h:Math.max(...g.map(x=>x.h)),l:Math.min(...g.map(x=>x.l)),c:g.at(-1).c,v:g.reduce((s,x)=>s+x.v,0),q:g.reduce((s,x)=>s+x.q,0)});i+=n;
+      result.push({t:g[0].t,o:g[0].o,h:Math.max(...g.map(x=>x.h)),l:Math.min(...g.map(x=>x.l)),c:g.at(-1).c,v:g.reduce((s,x)=>s+x.v,0),q:g.reduce((s,x)=>s+x.q,0),rangeIssue:g.some(x=>x.rangeIssue),issues:g.flatMap(x=>x.issues||[])});i+=n;
     }
     return result;
   }
@@ -66,20 +69,22 @@ const Core=(function core(){
     const E=Object.fromEntries(Object.entries(e).map(([k,v])=>[k,v.at(-1)]));
     const baseline=mean(rows.slice(-21,-1).map(x=>x.q)),rv=baseline>0?last.q/baseline:null;
     const trend=last.c>E[21]&&E[9]>E[21]&&E[21]>E[50]?"Bullish":last.c<E[21]&&E[9]<E[21]&&E[21]<E[50]?"Bearish":"Mixed";
-    const structure=rows.slice(-11,-1),support=Math.min(...structure.map(x=>x.l)),resistance=Math.max(...structure.map(x=>x.h));
-    return {last,prev,E,e,r,macd:{line:m.line.at(-1),signal:m.sig.at(-1),hist:m.hist.at(-1),prev:m.hist.at(-2)},rv,trend,support,resistance,change:(last.c/prev.c-1)*100};
+    const structure=rows.slice(-11,-1),structureOK=structure.every(x=>!x.rangeIssue),support=structureOK?Math.min(...structure.map(x=>x.l)):null,resistance=structureOK?Math.max(...structure.map(x=>x.h)):null,flagged=rows.filter(x=>x.rangeIssue).length;
+    return {last,prev,E,e,r,flagged,macd:{line:m.line.at(-1),signal:m.sig.at(-1),hist:m.hist.at(-1),prev:m.hist.at(-2)},rv,trend,support,resistance,change:(last.c/prev.c-1)*100};
   }
   function assess(a){
     const f=a[15],s=a[5],t=a[3];const bull=f.trend==="Bullish",bear=f.trend==="Bearish",direction=bull?"Long watch":bear?"Short watch":"Mixed";
+    const qualityOK=[f,s,t].every(x=>x.flagged===0);
     const checks=[
+      ["All candle ranges consistent",qualityOK],
       ["15m aligned trend",bull||bear],
       ["5m trend agrees",bull?s.trend==="Bullish":bear?s.trend==="Bearish":false],
       ["5m RSI(6) not extreme",s.r[6]>=30&&s.r[6]<=80],
-      ["3m closed bar breaks prior high/low",bull?t.last.c>t.prev.h:bear?t.last.c<t.prev.l:false],
+      ["3m closed bar breaks prior high/low",!t.last.rangeIssue&&!t.prev.rangeIssue&&(bull?t.last.c>t.prev.h:bear?t.last.c<t.prev.l:false)],
       ["3m MACD direction & improvement",bull?t.macd.hist>0&&t.macd.hist>t.macd.prev:bear?t.macd.hist<0&&t.macd.hist<t.macd.prev:false],
       ["3m relative turnover ≥1.2x",t.rv!==null&&t.rv>=1.2]
     ];
-    return {direction,checks,matched:checks.every(x=>x[1]),status:checks.every(x=>x[1])?"Research criteria matched — manual verification required":"Waiting — criteria incomplete"};
+    return {direction:qualityOK?direction:"Provisional "+direction,checks,matched:checks.every(x=>x[1]),status:!qualityOK?"DATA QUALITY WARNING — confirmation blocked; close-based research only":checks.every(x=>x[1])?"Research criteria matched — manual verification required":"Waiting — criteria incomplete"};
   }
   async function history(symbol,tf,end,old,request){
     const interval=tf===3?1:tf,span=interval*M,need=WARM*(tf===3?3:1);
@@ -127,22 +132,22 @@ async function request(s,i,end,n,signal){
 function isFresh(s){return running&&!document.hidden&&s&&s.symbol===symbol&&TF.every(tf=>s.frames[tf].closeTime===boundary(Date.now(),tf))}
 function setExport(){let ok=isFresh(snapshot);$("copy").disabled=$("download").disabled=!ok;if(!ok&&snapshot){$("confirmation").textContent="Refreshing — previous confirmation is not current.";$("summary").value=""}}
 function chart(rows,met){
- const a=rows.slice(-55),w=320,h=180,pad=8,bottom=133,lo=Math.min(...a.map(x=>x.l)),hi=Math.max(...a.map(x=>x.h)),range=hi-lo||hi*.001,px=i=>pad+i*(w-2*pad)/a.length,py=v=>pad+(hi-v)*(bottom-pad)/range,vol=Math.max(...a.map(x=>x.q),1);
+ const a=rows.slice(-55),w=320,h=180,pad=8,bottom=133,lo=Math.min(...a.map(x=>x.rangeIssue?x.c:x.l)),hi=Math.max(...a.map(x=>x.rangeIssue?x.c:x.h)),range=hi-lo||hi*.001,px=i=>pad+i*(w-2*pad)/a.length,py=v=>pad+(hi-v)*(bottom-pad)/range,vol=Math.max(...a.map(x=>x.q),1);
  let out='<svg class="chart" viewBox="0 0 320 180" role="img" aria-label="Completed candlesticks, moving averages and quote volume" xmlns="http://www.w3.org/2000/svg">';
  for(let i=0;i<4;i++){let y=pad+i*(bottom-pad)/3;out+='<line x1="0" y1="'+y+'" x2="320" y2="'+y+'" stroke="#30424e" stroke-dasharray="3 4"/>'}
- a.forEach((x,i)=>{let p=px(i)+2,col=x.c>=x.o?"#69d8ad":"#ff9292";out+='<line x1="'+p+'" x2="'+p+'" y1="'+py(x.h)+'" y2="'+py(x.l)+'" stroke="'+col+'"/><rect x="'+(p-1.6)+'" y="'+Math.min(py(x.o),py(x.c))+'" width="3.2" height="'+Math.max(1,Math.abs(py(x.o)-py(x.c)))+'" fill="'+col+'"/><rect x="'+(p-1.6)+'" y="'+(171-30*x.q/vol)+'" width="3.2" height="'+30*x.q/vol+'" fill="'+col+'" opacity=".65"/>'});
+ a.forEach((x,i)=>{let p=px(i)+2,col=x.c>=x.o?"#69d8ad":"#ff9292";if(x.rangeIssue){out+='<circle cx="'+p+'" cy="'+py(x.c)+'" r="2.4" fill="#e6c580"/>';return}out+='<line x1="'+p+'" x2="'+p+'" y1="'+py(x.h)+'" y2="'+py(x.l)+'" stroke="'+col+'"/><rect x="'+(p-1.6)+'" y="'+Math.min(py(x.o),py(x.c))+'" width="3.2" height="'+Math.max(1,Math.abs(py(x.o)-py(x.c)))+'" fill="'+col+'"/><rect x="'+(p-1.6)+'" y="'+(171-30*x.q/vol)+'" width="3.2" height="'+30*x.q/vol+'" fill="'+col+'" opacity=".65"/>'});
  for(const [n,col] of [[9,"#69d8ad"],[21,"#60a5fa"],[50,"#d78df1"]]){const pts=met.e[n].slice(-a.length).map((v,i)=>[px(i)+2,Math.max(pad,Math.min(bottom,py(v)))].join(",")).join(" ");out+='<polyline points="'+pts+'" fill="none" stroke="'+col+'" stroke-width="1.15"/>'}
  return out+"</svg>";
 }
 function render(s){
  $("panels").replaceChildren();
  TF.forEach(tf=>{const f=s.frames[tf],m=f.metrics,el=document.createElement("article");const values=[["EMA 9",m.E[9]],["EMA 21",m.E[21]],["EMA 50",m.E[50]],["EMA 200",m.E[200]],["RSI 6",m.r[6]],["RSI 12",m.r[12]],["RSI 24",m.r[24]],["MACD",m.macd.line],["Signal",m.macd.signal],["Histogram",m.macd.hist],["Quote volume (USDT)",m.last.q],["Relative volume",m.rv],["Prior 10-bar low",m.support],["Prior 10-bar high",m.resistance]];
- el.innerHTML='<h2>'+tf+'m · '+m.trend+'</h2><div class="big">'+fmt(m.last.c)+'</div><p class="pill">Closed '+stamp(f.closeTime)+' · '+(tf===3?"1m aggregation":"native")+'</p>'+chart(f.rows,m)+'<small>EMA 9 green · 21 blue · 50 purple · turnover below</small><div class="grid" style="margin-top:12px">'+values.map(x=>'<div><span>'+x[0]+'</span><b>'+fmt(x[1])+'</b></div>').join("")+'</div>';$("panels").append(el)});
+ el.innerHTML='<h2>'+tf+'m · '+m.trend+'</h2><div class="big">'+fmt(m.last.c)+'</div><p class="pill">Closed '+stamp(f.closeTime)+' · '+(tf===3?"1m aggregation":"native")+'</p>'+chart(f.rows,m)+(m.flagged?'<p class="warn">'+m.flagged+' of '+f.rows.length+' bars flagged. Amber dots show reported closes only for inconsistent visible bars. Close-based indicators are provisional; confirmation blocked.</p>':'')+'<small>EMA 9 green · 21 blue · 50 purple · turnover below</small><div class="grid" style="margin-top:12px">'+values.map(x=>'<div><span>'+x[0]+'</span><b>'+fmt(x[1])+'</b></div>').join("")+'</div>';$("panels").append(el)});
  $("confirmation").replaceChildren();const h=document.createElement("p");h.className="big warn";h.textContent=s.assessment.status;$("confirmation").append(h);const p=document.createElement("p");p.textContent=s.assessment.direction;$("confirmation").append(p);
  s.assessment.checks.forEach(([label,pass])=>{const line=document.createElement("div");line.className="check "+(pass?"up":"warn");line.textContent=(pass?"✓ ":"○ ")+label;$("confirmation").append(line)});
  const lines=["MOMENTUM EDGE | "+s.symbol+" | Bitunix futures","Observed: "+new Date(s.observed).toISOString(),"Closed bars only; 3m aggregated from 1m","Status: "+s.assessment.status+" | "+s.assessment.direction];
- TF.forEach(tf=>{const f=s.frames[tf],m=f.metrics;lines.push(tf+"m close "+new Date(f.closeTime).toISOString()+" price "+fmt(m.last.c)+" trend "+m.trend+" | EMA9/21/50/200 "+[9,21,50,200].map(n=>fmt(m.E[n])).join("/")+" | RSI6/12/24 "+[6,12,24].map(n=>fmt(m.r[n])).join("/")+" | MACD/signal/hist "+[m.macd.line,m.macd.signal,m.macd.hist].map(fmt).join("/")+" | quote volume "+fmt(m.last.q)+" relative "+fmt(m.rv)+"x | prior 10-bar low/high "+fmt(m.support)+"/"+fmt(m.resistance))});
- s.assessment.checks.forEach(([label,pass])=>lines.push((pass?"PASS ":"WAIT ")+label));lines.push("Spread, open interest, funding, risk/reward not validated; research only.");$("summary").value=lines.join("\n");$("shareStatus").textContent="Copy summary or download JSON (includes candles).";setExport();
+ TF.forEach(tf=>{const f=s.frames[tf],m=f.metrics;lines.push(tf+"m close "+new Date(f.closeTime).toISOString()+" price "+fmt(m.last.c)+" trend "+m.trend+" | flagged ranges "+m.flagged+"/"+f.rows.length+" | EMA9/21/50/200 "+[9,21,50,200].map(n=>fmt(m.E[n])).join("/")+" | RSI6/12/24 "+[6,12,24].map(n=>fmt(m.r[n])).join("/")+" | MACD/signal/hist "+[m.macd.line,m.macd.signal,m.macd.hist].map(fmt).join("/")+" | quote volume "+fmt(m.last.q)+" relative "+fmt(m.rv)+"x | prior 10-bar low/high "+fmt(m.support)+"/"+fmt(m.resistance))});
+ s.assessment.checks.forEach(([label,pass])=>lines.push((pass?"PASS ":"WAIT ")+label));if(TF.some(tf=>s.frames[tf].metrics.flagged))lines.push("DATA QUALITY: exchange open outside reported range. Raw values retained in JSON; close-based indicators provisional; no confirmation. No range-based levels from flagged lookbacks.");lines.push("Spread, open interest, funding, risk/reward not validated; research only.");$("summary").value=lines.join("\n");$("shareStatus").textContent="Copy summary or download JSON (includes candles).";setExport();
 }
 async function refresh(){
  if(!running||busy||document.hidden)return;busy=true;let g=generation,now=Date.now();controller=new AbortController();const signal=controller.signal;
@@ -150,7 +155,7 @@ async function refresh(){
  for(const tf of TF){const end=boundary(now,tf),raw=await Core.history(symbol,tf,end,cache[tf],(s,i,e,n)=>request(s,i,e,n,signal));if(g!==generation)return;next[tf]=raw;cache[tf]=raw;const rows=tf===3?Core.aggregate(raw,3):raw;Core.contiguous(rows,tf*Core.M,end,Core.WARM);frames[tf]={closeTime:end,rows,metrics:Core.metrics(rows)}}
  if(g!==generation)return;cache=next;snapshot={symbol,observed:Date.now(),frames,assessment:Core.assess(Object.fromEntries(TF.map(tf=>[tf,frames[tf].metrics])))};
  if(!isFresh(snapshot)){invalidate("A new candle closed during loading. Refreshing next cycle.");status("Boundary changed during fetch — retrying automatically.");return}
- render(snapshot);status("Validated closed candles · "+symbol+" · checked "+stamp(snapshot.observed));
+ render(snapshot);status((TF.some(tf=>frames[tf].metrics.flagged)?"Closed candle data received — quality warning":"Validated closed candles")+" · "+symbol+" · checked "+stamp(snapshot.observed));
  }catch(err){if(g!==generation)return;running=false;clearInterval(timer);timer=null;$("panels").replaceChildren();invalidate("Unavailable — no valid confirmation.");status("Data request failed: "+err.message+". Auto-refresh paused. Press Refresh now to retry manually.")}
  finally{if(g===generation){busy=false;controller=null}}
 }
