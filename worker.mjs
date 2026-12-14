@@ -27,7 +27,7 @@ async function handle(request, upstream=fetch) {
   const u=new URL(request.url);
   if(request.method==="OPTIONS")return new Response(null,{status:204,headers:h});
   if(request.method!=="GET")return reply({error:"Read-only GET requests only"},405);
-  if(u.pathname==="/" || u.pathname==="/health")return reply({ok:true,service:"momentum-edge-api",version:"1.1",mode:"read-only",note:"Relay health only; exchange access is tested separately"});
+  if(u.pathname==="/" || u.pathname==="/health")return reply({ok:true,service:"momentum-edge-api",version:"1.2",mode:"read-only",note:"Relay health only; exchange access is tested separately"});
   const diagnostic=u.pathname==="/diagnose";
   let url;try{url=diagnostic?BASE+"kline?symbol=AIAUSDT&interval=5m&limit=2":target(u.pathname,u.searchParams)}catch(e){return reply({error:e.message,stage:"relay-validation"},400)}
   try {
@@ -40,4 +40,5 @@ async function handle(request, upstream=fetch) {
     return reply(data);
   }catch(e){return reply({error:"Bitunix request failed",stage:"upstream-fetch",detail:String(e.message||e).slice(0,120)},502)}
 }
-export default {fetch:handle};
+// Cloudflare supplies (request, env, ctx), not the injectable upstream function.
+export default {async fetch(request, env, ctx) { return handle(request); }};
