@@ -108,7 +108,7 @@ function invalidate(message){snapshot=null;$("copy").disabled=$("download").disa
 function stop(){running=false;generation++;if(controller)controller.abort();busy=false;clearInterval(timer);timer=null;cache={};invalidate("Stopped — previous charts are frozen and not current.");status("Stopped — data frozen.")}
 async function request(s,i,end,n,signal){
  const local=new AbortController(),cancel=()=>local.abort(),timeout=setTimeout(cancel,12000);signal.addEventListener("abort",cancel,{once:true});if(signal.aborted)cancel();
- try{const query=new URLSearchParams({symbol:s,interval:i+"m",endTime:String(end),limit:String(n),type:"LAST_PRICE"});const r=await fetch(API+"?"+query,{cache:"no-store",signal:local.signal});if(!r.ok)throw Error("HTTP "+r.status);const j=await r.json();return j}finally{clearTimeout(timeout);signal.removeEventListener("abort",cancel);await pause(130)}
+ try{const query=new URLSearchParams({symbol:s,interval:i+"m",endTime:String(end),limit:String(n),type:"LAST_PRICE"});const r=await fetch(API+"?"+query,{cache:"no-store",signal:local.signal});let j;try{j=await r.json()}catch{throw Error("HTTP "+r.status+" — non-JSON relay response")}if(!r.ok)throw Error("HTTP "+r.status+" — "+[j.error,j.stage,j.detail].filter(Boolean).join(" · ").slice(0,240));return j}finally{clearTimeout(timeout);signal.removeEventListener("abort",cancel);await pause(130)}
 }
 function isFresh(s){return running&&!document.hidden&&s&&s.symbol===symbol&&TF.every(tf=>s.frames[tf].closeTime===boundary(Date.now(),tf))}
 function setExport(){let ok=isFresh(snapshot);$("copy").disabled=$("download").disabled=!ok;if(!ok&&snapshot){$("confirmation").textContent="Refreshing — previous confirmation is not current.";$("summary").value=""}}
