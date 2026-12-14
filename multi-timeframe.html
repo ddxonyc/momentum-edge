@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#101820"><title>Momentum Edge | Multi-timeframe</title>
+<style>
+:root{color-scheme:dark;--bg:#101820;--panel:#192630;--edge:#30424e;--muted:#a9bac6;--up:#69d8ad;--down:#ff9292;--warn:#e6c580}*{box-sizing:border-box}body{font:15px system-ui;background:var(--bg);color:#e5edf2;margin:0;padding:14px}main{max-width:1100px;margin:auto}h1{font-size:24px;letter-spacing:1px;margin:14px 0 4px}h2{font-size:19px;margin:0 0 10px}p,small{color:var(--muted);line-height:1.5}a{color:var(--up)}section,article{background:var(--panel);border:1px solid var(--edge);border-radius:12px;padding:14px;margin:12px 0}input,button,select,textarea{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:1px solid #435563;padding:9px;background:var(--bg);color:white}button{background:#235b63;cursor:pointer}button:disabled{opacity:.45}input{width:100%;text-transform:uppercase}textarea{width:100%;height:120px}#status{color:var(--warn);overflow-wrap:anywhere}.toolbar{display:flex;gap:8px;flex-wrap:wrap}.toolbar>*{flex:1 1 110px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.grid span{display:block;color:var(--muted);font-size:12px}.grid b{font-variant-numeric:tabular-nums;font-size:14px;overflow-wrap:anywhere}.chart{width:100%;display:block;height:auto}#panels{display:grid;gap:10px}.check{padding:7px 0;border-bottom:1px solid var(--edge)}.up{color:var(--up)}.down{color:var(--down)}.warn{color:var(--warn)}.big{font-size:21px;font-weight:700}.pill{font-size:13px;color:var(--muted)}@media(min-width:900px){#panels{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:450px){body{padding:10px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style></head><body><main><a href="index.html">← Original scanner</a><h1>MOMENTUM EDGE</h1><p>Live multi-timeframe engine · Public Bitunix futures · Read-only research</p>
+<section><label for="symbol">Token / USDT</label><input id="symbol" value="AIAUSDT" maxlength="30" autocomplete="off" autocapitalize="characters" spellcheck="false"><div class="toolbar" style="margin-top:8px"><button data-symbol="AIAUSDT">AIA</button><button data-symbol="MIRAUSDT">MIRA</button><button data-symbol="RIVERUSDT">RIVER</button></div><div class="toolbar" style="margin-top:8px"><button id="start">Load / start</button><button id="refresh">Refresh now</button><button id="stop">Stop</button></div><p id="status" role="status">Ready — select a token and start.</p><p>Auto-check every 15 seconds while visible. Indicators use completed candles only; 3m is reconstructed from 1m. A live chart is not a live order. No trading credentials required.</p></section>
+<section><h2>Confirmation research</h2><div id="confirmation">No validated snapshot.</div><small>Experimental thresholds, not a tested edge. Does not check spread, open interest, funding or risk/reward; a match is not a trade signal.</small></section><div id="panels"></div>
+<section><h2>Share analysis</h2><div class="toolbar"><button id="copy" disabled>Copy summary</button><button id="download" disabled>Download JSON</button></div><p id="shareStatus">Load fresh data to enable export. Paste the summary into ChatGPT instead of uploading six screenshots.</p><textarea id="summary" readonly aria-label="Analysis summary" placeholder="Analysis appears here after a complete snapshot."></textarea></section>
+<small>EMA uses SMA initialization; RSI uses Wilder smoothing; MACD 12/26/9. Relative volume is quote turnover divided by the mean of the previous 20 completed bars. Differences from exchange chart indicators are possible. Data and status are tied to the selected symbol and time. Safari may suspend background updates.</small></main>
+<script>
+const Core=(function core(){
+  const M=60000, WARM=400;
+  const mean=a=>a.reduce((s,x)=>s+x,0)/a.length;
+  function normalize(raw,span,end){
+    if(!raw||+raw.code!==0||!Array.isArray(raw.data))throw Error("Exchange rejected candle request");
+    const rows=raw.data.map(x=>{
+      if(['time','open','high','low','close','baseVol','quoteVol'].some(k=>x[k]==null||x[k]===''))throw Error("Missing candle field");
+      const [t,o,h,l,c,v,q]=['time','open','high','low','close','baseVol','quoteVol'].map(k=>Number(x[k]));
+      if(![t,o,h,l,c,v,q].every(Number.isFinite)||!Number.isSafeInteger(t)||t%span!==0||t+span>end||!(l>0&&l<=Math.min(o,c)&&h>=Math.max(o,c)&&v>=0&&q>=0))throw Error("Invalid or forming candle");
+      return {t,o,h,l,c,v,q};
+    }).sort((a,b)=>a.t-b.t);
+    return rows;
+  }
+  function contiguous(a,span,end,min=1){
+    if(a.length<min||a.at(-1).t+span!==end||a.some((x,i)=>i&&x.t!==a[i-1].t+span))throw Error("Incomplete or stale candle history");
+    return a;
+  }
+  function aggregate(a,n){
+    const result=[];
+    for(let i=0;i+n<=a.length;){
+      if(a[i].t%(n*M)){i++;continue}
+      const g=a.slice(i,i+n);
+      if(g.some((x,j)=>x.t!==g[0].t+j*M))throw Error("Gap in aggregation");
+      result.push({t:g[0].t,o:g[0].o,h:Math.max(...g.map(x=>x.h)),l:Math.min(...g.map(x=>x.l)),c:g.at(-1).c,v:g.reduce((s,x)=>s+x.v,0),q:g.reduce((s,x)=>s+x.q,0)});i+=n;
+    }
+    return result;
+  }
+  function ema(a,n){
+    const out=Array(a.length).fill(null);
+    if(a.length<n)return out;
+    let x=mean(a.slice(0,n));out[n-1]=x;
+    for(let i=n;i<a.length;i++){x+=(a[i]-x)*2/(n+1);out[i]=x}
+    return out;
+  }
+  function rsi(a,n){
+    const out=Array(a.length).fill(null);if(a.length<=n)return out;
+    let g=0,l=0;
+    for(let i=1;i<=n;i++){const d=a[i]-a[i-1];g+=Math.max(d,0);l+=Math.max(-d,0)}
+    g/=n;l/=n;const value=()=>l===0?(g===0?50:100):100-100/(1+g/l);out[n]=value();
+    for(let i=n+1;i<a.length;i++){const d=a[i]-a[i-1];g=(g*(n-1)+Math.max(d,0))/n;l=(l*(n-1)+Math.max(-d,0))/n;out[i]=value()}
+    return out;
+  }
+  function macd(a){
+    const f=ema(a,12),s=ema(a,26),line=a.map((_,i)=>s[i]===null?null:f[i]-s[i]),sig=Array(25).fill(null).concat(ema(line.slice(25),9));
+    return {line,sig,hist:line.map((x,i)=>x===null||sig[i]==null?null:x-sig[i])};
+  }
+  function metrics(rows){
+    const c=rows.map(x=>x.c),e={},r={},m=macd(c),last=rows.at(-1),prev=rows.at(-2);
+    for(const n of [9,21,50,200])e[n]=ema(c,n);
+    for(const n of [6,12,24])r[n]=rsi(c,n).at(-1);
+    const E=Object.fromEntries(Object.entries(e).map(([k,v])=>[k,v.at(-1)]));
+    const baseline=mean(rows.slice(-21,-1).map(x=>x.q)),rv=baseline>0?last.q/baseline:null;
+    const trend=last.c>E[21]&&E[9]>E[21]&&E[21]>E[50]?"Bullish":last.c<E[21]&&E[9]<E[21]&&E[21]<E[50]?"Bearish":"Mixed";
+    const structure=rows.slice(-11,-1),support=Math.min(...structure.map(x=>x.l)),resistance=Math.max(...structure.map(x=>x.h));
+    return {last,prev,E,e,r,macd:{line:m.line.at(-1),signal:m.sig.at(-1),hist:m.hist.at(-1),prev:m.hist.at(-2)},rv,trend,support,resistance,change:(last.c/prev.c-1)*100};
+  }
+  function assess(a){
+    const f=a[15],s=a[5],t=a[3];const bull=f.trend==="Bullish",bear=f.trend==="Bearish",direction=bull?"Long watch":bear?"Short watch":"Mixed";
+    const checks=[
+      ["15m aligned trend",bull||bear],
+      ["5m trend agrees",bull?s.trend==="Bullish":bear?s.trend==="Bearish":false],
+      ["5m RSI(6) not extreme",s.r[6]>=30&&s.r[6]<=80],
+      ["3m closed bar breaks prior high/low",bull?t.last.c>t.prev.h:bear?t.last.c<t.prev.l:false],
+      ["3m MACD direction & improvement",bull?t.macd.hist>0&&t.macd.hist>t.macd.prev:bear?t.macd.hist<0&&t.macd.hist<t.macd.prev:false],
+      ["3m relative turnover ≥1.2x",t.rv!==null&&t.rv>=1.2]
+    ];
+    return {direction,checks,matched:checks.every(x=>x[1]),status:checks.every(x=>x[1])?"Research criteria matched — manual verification required":"Waiting — criteria incomplete"};
+  }
+  async function history(symbol,tf,end,old,request){
+    const interval=tf===3?1:tf,span=interval*M,need=WARM*(tf===3?3:1);
+    let data=old||[],gap=data.length?(end-(data.at(-1).t+span))/span:Infinity;
+    if(gap===0)return data;
+    if(gap>0&&gap<=190&&data.length===need){
+      const n=Math.min(200,gap+2),fresh=normalize(await request(symbol,interval,end,n),span,end);
+      contiguous(fresh,span,end,n);
+      const map=new Map(data.map(x=>[x.t,x]));fresh.forEach(x=>map.set(x.t,x));
+      return contiguous([...map.values()].sort((a,b)=>a.t-b.t).slice(-need),span,end,need);
+    }
+    data=[];let cursor=end,remaining=need;
+    while(remaining>0){
+      const n=Math.min(200,remaining),page=normalize(await request(symbol,interval,cursor,n),span,cursor);
+      contiguous(page,span,cursor,n);if(page.length!==n)throw Error("Unexpected candle count");
+      data=page.concat(data);cursor=page[0].t;remaining-=n;
+    }
+    return contiguous(data,span,end,need);
+  }
+  return {M,WARM,normalize,contiguous,aggregate,ema,rsi,macd,metrics,assess,history};
+})();
+const $=id=>document.getElementById(id);
+const TF=[15,5,3], API="https://fapi.bitunix.com/api/v1/futures/market/kline";
+let symbol="",running=false,busy=false,generation=0,cache={},snapshot=null,timer=null,controller=null;
+const fmt=x=>x==null||!Number.isFinite(x)?"—":Number(x.toPrecision(7)).toString();
+const stamp=t=>new Date(t).toLocaleString(undefined,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",timeZoneName:"short"});
+const boundary=(t,tf)=>Math.floor(t/(tf*Core.M))*tf*Core.M;
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+function status(s){$("status").textContent=s}
+function invalidate(message){snapshot=null;$("copy").disabled=$("download").disabled=true;$("summary").value="";$("confirmation").textContent=message;$("shareStatus").textContent="Fresh complete data required."}
+function stop(){running=false;generation++;if(controller)controller.abort();busy=false;clearInterval(timer);timer=null;cache={};invalidate("Stopped — previous charts are frozen and not current.");status("Stopped — data frozen.")}
+async function request(s,i,end,n,signal){
+ const local=new AbortController(),cancel=()=>local.abort(),timeout=setTimeout(cancel,12000);signal.addEventListener("abort",cancel,{once:true});if(signal.aborted)cancel();
+ try{const query=new URLSearchParams({symbol:s,interval:i+"m",endTime:String(end),limit:String(n),type:"LAST_PRICE"});const r=await fetch(API+"?"+query,{cache:"no-store",signal:local.signal});if(!r.ok)throw Error("HTTP "+r.status);const j=await r.json();return j}finally{clearTimeout(timeout);signal.removeEventListener("abort",cancel);await pause(130)}
+}
+function isFresh(s){return running&&!document.hidden&&s&&s.symbol===symbol&&TF.every(tf=>s.frames[tf].closeTime===boundary(Date.now(),tf))}
+function setExport(){let ok=isFresh(snapshot);$("copy").disabled=$("download").disabled=!ok;if(!ok&&snapshot){$("confirmation").textContent="Refreshing — previous confirmation is not current.";$("summary").value=""}}
+function chart(rows,met){
+ const a=rows.slice(-55),w=320,h=180,pad=8,bottom=133,lo=Math.min(...a.map(x=>x.l)),hi=Math.max(...a.map(x=>x.h)),range=hi-lo||hi*.001,px=i=>pad+i*(w-2*pad)/a.length,py=v=>pad+(hi-v)*(bottom-pad)/range,vol=Math.max(...a.map(x=>x.q),1);
+ let out='<svg class="chart" viewBox="0 0 320 180" role="img" aria-label="Completed candlesticks, moving averages and quote volume" xmlns="http://www.w3.org/2000/svg">';
+ for(let i=0;i<4;i++){let y=pad+i*(bottom-pad)/3;out+='<line x1="0" y1="'+y+'" x2="320" y2="'+y+'" stroke="#30424e" stroke-dasharray="3 4"/>'}
+ a.forEach((x,i)=>{let p=px(i)+2,col=x.c>=x.o?"#69d8ad":"#ff9292";out+='<line x1="'+p+'" x2="'+p+'" y1="'+py(x.h)+'" y2="'+py(x.l)+'" stroke="'+col+'"/><rect x="'+(p-1.6)+'" y="'+Math.min(py(x.o),py(x.c))+'" width="3.2" height="'+Math.max(1,Math.abs(py(x.o)-py(x.c)))+'" fill="'+col+'"/><rect x="'+(p-1.6)+'" y="'+(171-30*x.q/vol)+'" width="3.2" height="'+30*x.q/vol+'" fill="'+col+'" opacity=".65"/>'});
+ for(const [n,col] of [[9,"#69d8ad"],[21,"#60a5fa"],[50,"#d78df1"]]){const pts=met.e[n].slice(-a.length).map((v,i)=>[px(i)+2,Math.max(pad,Math.min(bottom,py(v)))].join(",")).join(" ");out+='<polyline points="'+pts+'" fill="none" stroke="'+col+'" stroke-width="1.15"/>'}
+ return out+"</svg>";
+}
+function render(s){
+ $("panels").replaceChildren();
+ TF.forEach(tf=>{const f=s.frames[tf],m=f.metrics,el=document.createElement("article");const values=[["EMA 9",m.E[9]],["EMA 21",m.E[21]],["EMA 50",m.E[50]],["EMA 200",m.E[200]],["RSI 6",m.r[6]],["RSI 12",m.r[12]],["RSI 24",m.r[24]],["MACD",m.macd.line],["Signal",m.macd.signal],["Histogram",m.macd.hist],["Quote volume (USDT)",m.last.q],["Relative volume",m.rv],["Prior 10-bar low",m.support],["Prior 10-bar high",m.resistance]];
+ el.innerHTML='<h2>'+tf+'m · '+m.trend+'</h2><div class="big">'+fmt(m.last.c)+'</div><p class="pill">Closed '+stamp(f.closeTime)+' · '+(tf===3?"1m aggregation":"native")+'</p>'+chart(f.rows,m)+'<small>EMA 9 green · 21 blue · 50 purple · turnover below</small><div class="grid" style="margin-top:12px">'+values.map(x=>'<div><span>'+x[0]+'</span><b>'+fmt(x[1])+'</b></div>').join("")+'</div>';$("panels").append(el)});
+ $("confirmation").replaceChildren();const h=document.createElement("p");h.className="big warn";h.textContent=s.assessment.status;$("confirmation").append(h);const p=document.createElement("p");p.textContent=s.assessment.direction;$("confirmation").append(p);
+ s.assessment.checks.forEach(([label,pass])=>{const line=document.createElement("div");line.className="check "+(pass?"up":"warn");line.textContent=(pass?"✓ ":"○ ")+label;$("confirmation").append(line)});
+ const lines=["MOMENTUM EDGE | "+s.symbol+" | Bitunix futures","Observed: "+new Date(s.observed).toISOString(),"Closed bars only; 3m aggregated from 1m","Status: "+s.assessment.status+" | "+s.assessment.direction];
+ TF.forEach(tf=>{const f=s.frames[tf],m=f.metrics;lines.push(tf+"m close "+new Date(f.closeTime).toISOString()+" price "+fmt(m.last.c)+" trend "+m.trend+" | EMA9/21/50/200 "+[9,21,50,200].map(n=>fmt(m.E[n])).join("/")+" | RSI6/12/24 "+[6,12,24].map(n=>fmt(m.r[n])).join("/")+" | MACD/signal/hist "+[m.macd.line,m.macd.signal,m.macd.hist].map(fmt).join("/")+" | quote volume "+fmt(m.last.q)+" relative "+fmt(m.rv)+"x | prior 10-bar low/high "+fmt(m.support)+"/"+fmt(m.resistance))});
+ s.assessment.checks.forEach(([label,pass])=>lines.push((pass?"PASS ":"WAIT ")+label));lines.push("Spread, open interest, funding, risk/reward not validated; research only.");$("summary").value=lines.join("\n");$("shareStatus").textContent="Copy summary or download JSON (includes candles).";setExport();
+}
+async function refresh(){
+ if(!running||busy||document.hidden)return;busy=true;let g=generation,now=Date.now();controller=new AbortController();const signal=controller.signal;
+ try{status("Checking "+symbol+" — exchange closed candles…");const frames={},next={};
+ for(const tf of TF){const end=boundary(now,tf),raw=await Core.history(symbol,tf,end,cache[tf],(s,i,e,n)=>request(s,i,e,n,signal));if(g!==generation)return;next[tf]=raw;const rows=tf===3?Core.aggregate(raw,3):raw;Core.contiguous(rows,tf*Core.M,end,Core.WARM);frames[tf]={closeTime:end,rows,metrics:Core.metrics(rows)}}
+ if(g!==generation)return;cache=next;snapshot={symbol,observed:Date.now(),frames,assessment:Core.assess(Object.fromEntries(TF.map(tf=>[tf,frames[tf].metrics])))};
+ if(!isFresh(snapshot)){invalidate("A new candle closed during loading. Refreshing next cycle.");status("Boundary changed during fetch — retrying automatically.");return}
+ render(snapshot);status("Validated closed candles · "+symbol+" · checked "+stamp(snapshot.observed));
+ }catch(err){if(g!==generation)return;cache={};invalidate("Unavailable — no valid confirmation.");status("Data request failed: "+err.message+". Direct Bitunix access may be blocked by browser, network or exchange. Try Refresh; no synthetic data substituted.")}
+ finally{if(g===generation){busy=false;controller=null}}
+}
+function start(){let s=$("symbol").value.trim().toUpperCase().replace("/","");if(!/^[A-Z0-9_-]{1,24}USDT$/.test(s)){status("Enter a valid USDT futures symbol, e.g. AIAUSDT.");return}stop();symbol=s;$("symbol").value=s;running=true;$("panels").replaceChildren();timer=setInterval(()=>{setExport();refresh()},15000);refresh()}
+$("start").onclick=start;$("refresh").onclick=()=>running?refresh():start();$("stop").onclick=stop;
+document.querySelectorAll("[data-symbol]").forEach(b=>b.onclick=()=>{$("symbol").value=b.dataset.symbol;start()});
+$("symbol").addEventListener("input",()=>{if(running){stop();$("panels").replaceChildren();status("Symbol edited — press Load / start.")}});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){setExport();if(running){generation++;if(controller)controller.abort();controller=null;busy=false;cache={};invalidate("Paused — return to refresh.");status("Paused while tab is hidden.")}}else if(running)refresh()});
+setInterval(setExport,1000);
+$("copy").onclick=async()=>{if(!isFresh(snapshot))return;try{await navigator.clipboard.writeText($("summary").value);$("shareStatus").textContent="Copied. Paste into ChatGPT."}catch{$("summary").focus();$("summary").select();$("shareStatus").textContent="Select and copy the summary manually."}};
+$("download").onclick=()=>{if(!isFresh(snapshot))return;const a=document.createElement("a"),url=URL.createObjectURL(new Blob([JSON.stringify(snapshot,null,2)],{type:"application/json"}));a.href=url;a.download="momentum-edge-"+symbol+"-"+new Date(snapshot.observed).toISOString().replace(/[:.]/g,"-")+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),3000)};
+</script></body></html>
