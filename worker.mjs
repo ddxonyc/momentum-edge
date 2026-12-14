@@ -27,12 +27,13 @@ async function handle(request, upstream=fetch) {
   const u=new URL(request.url);
   if(request.method==="OPTIONS")return new Response(null,{status:204,headers:h});
   if(request.method!=="GET")return reply({error:"Read-only GET requests only"},405);
-  if(u.pathname==="/" || u.pathname==="/health")return reply({ok:true,service:"momentum-edge-api",version:"1.2",mode:"read-only",note:"Relay health only; exchange access is tested separately"});
+  if(u.pathname==="/" || u.pathname==="/health")return reply({ok:true,service:"momentum-edge-api",version:"1.3",mode:"read-only",note:"Relay health only; exchange access is tested separately"});
   const diagnostic=u.pathname==="/diagnose";
   let url;try{url=diagnostic?BASE+"kline?symbol=AIAUSDT&interval=5m&limit=2":target(u.pathname,u.searchParams)}catch(e){return reply({error:e.message,stage:"relay-validation"},400)}
   try {
-    const r=await upstream(url,{method:"GET",redirect:"error",headers:{Accept:"application/json"},signal:AbortSignal.timeout(9000)});
+    const r=await upstream(url,{method:"GET",redirect:"manual",headers:{Accept:"application/json"},signal:AbortSignal.timeout(9000)});
     // Do not retry, bypass, or obscure exchange access restrictions.
+    if(r.status>=300 && r.status<400)return reply({error:"Bitunix redirect refused",stage:"exchange-redirect",upstreamStatus:r.status},502);
     if(!r.ok)return reply({error:"Bitunix upstream HTTP "+r.status,stage:"exchange-http",upstreamStatus:r.status},r.status);
     let data;try{data=await r.json()}catch{return reply({error:"Bitunix returned non-JSON",stage:"exchange-response",upstreamStatus:r.status},502)}
     if(!data || typeof data!=="object" || !("code" in data))return reply({error:"Unexpected Bitunix response"},502);
