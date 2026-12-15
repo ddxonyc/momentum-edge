@@ -33,9 +33,15 @@ class BridgeTests(unittest.TestCase):
             normalize(dict(time=AT,open=2,high=1.1,low=.9,close=1,baseVol=10,quoteVol=10))
     def test_reject_missing(self):
         def missing(url):
-            p=fake(url);p["data"].pop();return p
+            p=fake(url);p["data"].pop(3);return p
         with self.assertRaises(ValueError):
             history("GUAUSDT",1,AT,10,missing)
+    def test_inclusive_boundary(self):
+        def inclusive(url):
+            p=fake(url); q=parse_qs(urlparse(url).query)
+            p["data"].pop();p["data"].append(dict(p["data"][0],time=int(q["endTime"][0])))
+            return p
+        self.assertEqual(len(history("GUAUSDT",1,AT,10,inclusive)),10)
     def test_reject_exchange_error(self):
         with self.assertRaises(ValueError):
             history("GUAUSDT",1,AT,10,lambda _:dict(code=10006,msg="rate limit"))
