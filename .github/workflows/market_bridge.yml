@@ -7,8 +7,9 @@ on:
       - 'bridge/market_bridge.py'
       - 'bridge/test_market_bridge.py'
       - '.github/workflows/market_bridge.yml'
-  schedule:
-    - cron: '7,37 * * * *'
+  # Scheduled polling paused following HTTP 403. Re-enable only after authorized access is verified.
+  # schedule:
+  #   - cron: '7,37 * * * *'
 permissions:
   contents: write
 concurrency:

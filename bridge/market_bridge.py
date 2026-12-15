@@ -8,6 +8,7 @@ import statistics
 import sys
 import time
 import urllib.request
+import urllib.error
 import urllib.parse
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -28,10 +29,22 @@ def stamp(t):
     return dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).isoformat()
 
 def fetch(url):
-    with urllib.request.build_opener(NoRedirect()).open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=15) as r:
-        if r.geturl() != url:
-            raise ValueError("Unexpected redirect")
-        return json.load(r)
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=15) as r:
+            if r.geturl() != url:
+                raise ValueError("Unexpected redirect")
+            return json.load(r)
+    except urllib.error.HTTPError as exc:
+        # Preserve exchange/relay error classification without leaking response HTML.
+        detail = "non-JSON or unspecified upstream response"
+        try:
+            payload = json.loads(exc.read(4096))
+            stage = payload.get("stage")
+            if stage in ("relay-validation", "exchange-http", "exchange-redirect", "exchange-response", "upstream-fetch"):
+                detail = "stage=" + stage + "; upstreamStatus=" + str(payload.get("upstreamStatus", "unknown"))[:20]
+        except (ValueError, AttributeError):
+            pass
+        raise ValueError(f"HTTP {exc.code}: {detail}") from exc
 
 def normalize(raw):
     if any(raw.get(k) is None or raw.get(k) == "" for k in FIELDS):
@@ -142,6 +155,9 @@ def main():
     at=now_ms()
     try:
         old=json.loads((ROOT/"latest.json").read_text()) if (ROOT/"latest.json").exists() else None
+        health=fetch(RELAY.rsplit("/",1)[0]+"/health")
+        if not isinstance(health,dict) or health.get("ok") is not True:
+            raise ValueError("Relay health check did not pass")
         snapshot=build(SYMBOL,at,previous=old)
         write(ROOT/"latest.json",snapshot)
         write(ROOT/"summary.json",{k:v for k,v in snapshot.items() if k!="candles"})
