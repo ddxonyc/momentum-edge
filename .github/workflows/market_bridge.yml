@@ -1,0 +1,54 @@
+name: Momentum Edge market data bridge
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'bridge/market_bridge.py'
+      - 'bridge/test_market_bridge.py'
+      - '.github/workflows/market_bridge.yml'
+  schedule:
+    - cron: '7,37 * * * *'
+permissions:
+  contents: write
+concurrency:
+  group: momentum-edge-market-data
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: data-branch
+          ref: market-data
+      - name: Fixture tests
+        working-directory: src
+        run: python3 -m unittest discover -s bridge -v
+      - name: Retrieve and publish market-only data
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p src/bridge/data
+          if [ -d data-branch/bridge/data ]; then
+            cp -a data-branch/bridge/data/. src/bridge/data/
+          fi
+          rc=0
+          (cd src && python3 bridge/market_bridge.py) || rc=$?
+          mkdir -p data-branch/bridge/data
+          cp -a src/bridge/data/. data-branch/bridge/data/
+          cd data-branch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bridge/data
+          if ! git diff --cached --quiet; then
+            git commit -m "Update public GUA market research snapshot"
+            git push origin HEAD:market-data
+          fi
+          exit "$rc"
