@@ -10,6 +10,11 @@ import time
 import urllib.request
 import urllib.parse
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 RELAY = "https://momentum-edge-api.deidamarie.workers.dev/kline"
 M = 60000
 SYMBOL = "GUAUSDT"
@@ -23,7 +28,7 @@ def stamp(t):
     return dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).isoformat()
 
 def fetch(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=15) as r:
+    with urllib.request.build_opener(NoRedirect()).open(urllib.request.Request(url, headers={"Accept": "application/json"}), timeout=15) as r:
         if r.geturl() != url:
             raise ValueError("Unexpected redirect")
         return json.load(r)
@@ -44,13 +49,18 @@ def check(rows, start, end, step):
 def page(symbol, minutes, end, n, get=fetch):
     if not re.fullmatch(r"[A-Z0-9]{2,24}USDT",symbol):
         raise ValueError("Invalid symbol")
-    url = RELAY + "?" + urllib.parse.urlencode(dict(symbol=symbol, interval=f"{minutes}m", endTime=end, limit=n, type="LAST_PRICE"))
+    url = RELAY + "?" + urllib.parse.urlencode(dict(symbol=symbol, interval=f"{minutes}m", endTime=end, limit=min(200,n+1), type="LAST_PRICE"))
     payload = get(url)
     if str(payload.get("code")) != "0" or not isinstance(payload.get("data"),list):
         raise ValueError("Relay/exchange rejected request: " + str(payload.get("msg",payload.get("error","unknown")))[:150])
-    rows = sorted((normalize(r) for r in payload["data"]),key=lambda r:r["time"])
     step = minutes*M
-    return check(rows, end-n*step, end, step)
+    # The relay may return the candle at endTime; it is not closed for this request.
+    raw = payload["data"]
+    times = [int(r["time"]) for r in raw]
+    if len(times) != len(set(times)) or any(t > end or t % step for t in times):
+        raise ValueError("Duplicate, future or misaligned candles")
+    rows = sorted((normalize(r) for r in raw if int(r["time"]) < end),key=lambda r:r["time"])
+    return check(rows[-n:], end-n*step, end, step)
 
 def history(symbol, minutes, end, n, get=fetch, old=()):
     step=minutes*M
